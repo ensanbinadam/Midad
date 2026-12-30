@@ -14,3 +14,7 @@ Training dataset attribution: YODAS v3 (ESPnet, CC BY 3.0),
 https://huggingface.co/datasets/espnet/yodas3; see the upstream model card
 https://huggingface.co/TelegramMessenger/TinyASR and tinyasr/upstream-README.md.
 Midad's own source remains GPL-3.0-only, with the separate upstream licenses retained.
+
+Midad 1.2 worker adaptation also supports acknowledged fileBegin/fileChunk/fileEnd
+messages for continuous bounded PCM transfer, retaining upstream file recognition.
+Mediabunny 1.66.8 (MPL-2.0): see mediabunny/NOTICE.txt and included source archive.

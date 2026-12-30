@@ -1,12 +1,12 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),crypto=require('node:crypto');
 const source=path.join(__dirname,'..');
-const scripts=['storage.js','asset-manifest.js','live-edit.js','docx-export.js','app.js'];
+const scripts=['storage.js','asset-manifest.js','live-edit.js','docx-export.js','file-audio.js','app.js'];
 function harness(initial = {}, corruptAsset=false) {
  const storage=new Map(Object.entries(initial));const els=new Map(),events=new Map();let ids=0;
  function E(id=''){
   const options=id==='language'?['ar','ar-Gulf'].map(value=>({value})):id==='quality'?['1','4'].map(value=>({value})):[];
-  const value={fontSize:'22',language:'ar',theme:'system',quality:'1'}[id]||'';
+  const value={fontSize:'22',language:'ar',theme:'system',quality:'1',fileReader:'auto'}[id]||'';
   const ev=new Map();return {id,value,options,style:{},dataset:{},hidden:false,open:false,disabled:false,children:[],textContent:'',selectionStart:0,selectionEnd:0,scrollHeight:0,
    classList:{toggle(){},add(){},remove(){}},replaceChildren(){this.children=[];if(id==='docSelect')this.options=[]},
    append(...o){this.children.push(...o);if(id==='docSelect')this.options.push(...o)},
@@ -18,7 +18,7 @@ function harness(initial = {}, corruptAsset=false) {
  }
  const $=id=>{if(!els.has(id))els.set(id,E(id));return els.get(id)};
  const context=vm.createContext({console,crypto:crypto.webcrypto,
-   setTimeout,clearTimeout,setInterval,clearInterval,URL,Blob,Response,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,DecompressionStream,
+   setTimeout,clearTimeout,setInterval,clearInterval,URL,Blob,Response,TextEncoder,TextDecoder,Uint8Array,Float32Array,ArrayBuffer,DecompressionStream,AbortController,DOMException,
    window:{isSecureContext:true,addEventListener:(k,f)=>events.set(k,f)},
    document:{getElementById:$,createElement:()=>E('created'+(++ids)),querySelectorAll:()=>[],addEventListener(){},documentElement:{dataset:{}},body:E('body'),baseURI:'https://midad.invalid/project/'},
    navigator:{mediaDevices:{getUserMedia(){}}},
@@ -55,4 +55,21 @@ test('app integration: asset loader validates pinned bytes and rejects corruptio
  const b=await h.run("fetchAsset('models/ar.tzf.gz')");
  assert.equal(b.byteLength,31288207);
  await assert.rejects(bad.run("fetchAsset('web/tinyasr.wasm')"),/بصمة غير مطابقة/);
+});
+test('app accepts a file above the previous limits and completes acknowledged streaming',async()=>{
+ const h=harness({'midad.documents.v1':starting});
+ h.run(`setAudio=()=>{};chooseFile({name:'long.m4a',size:356544044});
+   engineLoaded=true;globalThis.testMessages=[];
+   worker={postMessage(m){testMessages.push(m.type);
+    if(m.type==='fileBegin')handleWorker({data:{type:'fileReady'}});
+    if(m.type==='fileChunk'){handleWorker({data:{type:'events',ev:[{type:'commit',words:[{text:'اختبار'}]}]}});handleWorker({data:{type:'fileChunkDone'}})}
+    if(m.type==='fileEnd')handleWorker({data:{type:'filedone'}})
+   }};
+   globalThis.MidadFileAudio={processFile:async(file,opts)=>{opts.onMode('incremental',5571);await opts.onChunk(new Float32Array(80000),{seconds:5,total:5571});await opts.onChunk(new Float32Array(80000),{seconds:5571,total:5571});return {seconds:5571}}};
+ `);
+ assert.equal(h.els.get('transcribeBtn').disabled,false);
+ await h.els.get('transcribeBtn').onclick();
+ assert.match(h.els.get('status').textContent,/اكتمل التفريغ/);
+ assert.match(h.els.get('editor').value,/اختبار/);
+ assert.deepEqual(JSON.parse(h.run('JSON.stringify(testMessages)')),['fileBegin','fileChunk','fileChunk','fileEnd']);
 });

@@ -1,6 +1,6 @@
 // TinyASR by Dmitry Karaush and contributors. Apache-2.0.
 // Source: https://github.com/dkaraush/tinyasr/blob/ded454fb883c967cbb970a866170ada4b7f85fc9/web/index.html
-// Extracted threads-src and worker-src; modified to accept beam width 1 or 4.
+// Extracted threads-src and worker-src; modified to accept beam width 1 or 4 and stream file PCM chunks.
 // SPDX-License-Identifier: Apache-2.0
 // Each engine has its own memory and helpers: live recognition and language ID can run concurrently.
 let MEM, H = 0, ctl, runTask;
@@ -104,6 +104,41 @@ function stop() {
   x.tinyasr_session_free(S); S = 0;
 }
 
+// مداد 1.2: one file-recognition state across acknowledged PCM chunks, without retaining all PCM.
+let F = null;
+function freeFile() {
+  if (F) { try { x.tinyasr_file_free(F.ptr); } finally { F = null; } }
+}
+function startFile(m) {
+  stop(); freeFile();
+  const ptr = create((l, err, n) => x.tinyasr_file_new(models[m.file], l, beamWidth(m.beam), err, n), m.lang);
+  F = { ptr, samples: 0, start: performance.now() };
+}
+function drainFile() {
+  if (!F) throw new Error("file session not started");
+  for (let r; (r = x.tinyasr_file_next(F.ptr));) {
+    postMessage({ type: "events", ev: [{ type: "commit", words: JSON.parse(str(r)) }] });
+  }
+}
+function pushFile(pcm) {
+  if (!F) throw new Error("file session not started");
+  if (!(pcm instanceof Float32Array)) throw new Error("invalid PCM");
+  for (let off = 0; off < pcm.length; off += 80000) {
+    const ch = pcm.subarray(off, Math.min(off + 80000, pcm.length));
+    withPcm(ch, p => x.tinyasr_file_push(F.ptr, p, ch.length));
+    F.samples += ch.length;
+    drainFile();
+  }
+}
+function endFile() {
+  if (!F) throw new Error("file session not started");
+  try {
+    x.tinyasr_file_finish(F.ptr); drainFile();
+    const lang = str(x.tinyasr_file_lang(F.ptr));
+    const sec = F.samples / 16000;
+    postMessage({ type: "filedone", rtf: sec ? (performance.now() - F.start) / 1000 / sec : 0, lang });
+  } finally { freeFile(); }
+}
 onmessage = async ev => {
   const m = ev.data;
   try {
@@ -133,27 +168,21 @@ onmessage = async ev => {
       if (S) postMessage({ type: "events", ev: JSON.parse(str(withPcm(m.x, p => x.tinyasr_session_push(S, p, m.x.length)))) });
     } else if (m.type === "stop") {
       stop(); postMessage({ type: "stopped" });
+    } else if (m.type === "fileBegin") {
+      startFile(m);
+      postMessage({ type: "fileReady" });
+    } else if (m.type === "fileChunk") {
+      pushFile(m.x);
+      postMessage({ type: "fileChunkDone", samples: F.samples });
+    } else if (m.type === "fileEnd") {
+      endFile();
     } else if (m.type === "file") {
-      stop();
-      const t = performance.now();
-      const totalSec = m.x.length / 16000;
-      const f = create((l, err, n) => x.tinyasr_file_new(models[m.file], l, beamWidth(m.beam), err, n), m.lang);
-      const drain = () => {
-        for (let r; (r = x.tinyasr_file_next(f));) {
-          postMessage({ type: "events", ev: [{ type: "commit", words: JSON.parse(str(r)) }] });
-          postMessage({ type: "progress", done: totalSec > 0 ? Math.min(1, x.tinyasr_file_position(f) / totalSec) : 1, lang: str(x.tinyasr_file_lang(f)) });
-        }
-      };
+      // Compatibility with the original client and regression tests.
+      startFile(m);
       for (let off = 0; off < m.x.length; off += 80000) {
-        const ch = m.x.subarray(off, Math.min(off + 80000, m.x.length));
-        withPcm(ch, p => x.tinyasr_file_push(f, p, ch.length));
-        drain();
+        pushFile(m.x.subarray(off, Math.min(off + 80000, m.x.length)));
       }
-      x.tinyasr_file_finish(f);
-      drain();
-      const lang = str(x.tinyasr_file_lang(f));
-      x.tinyasr_file_free(f);
-      postMessage({ type: "filedone", rtf: (performance.now() - t) / 1000 / totalSec, lang });
+      endFile();
     }
-  } catch (err) { postMessage({ type: "error", text: String(err && err.stack || err) }); }
+  } catch (err) { freeFile(); postMessage({ type: "error", text: String(err && err.stack || err) }); }
 };

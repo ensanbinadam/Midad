@@ -15,5 +15,11 @@ async function main(){
  const langs=['ar','ar-EG','ar-Levantine','ar-Gulf','ar-IQ','ar-MA','ar-DZ','ar-TN','ar-LY','ar-SD','ar-YE','ar-MR'];
  for(const lang of langs){await send({type:'start',file:'ar.tzf',lang,beam:1});await send({type:'audio',x:new Float32Array(3200)});r=await send({type:'stop'});assert.ok(r.some(x=>x.type==='stopped'),lang);console.log('PASS: live session '+lang)}
  for(const beam of [1,4]){r=await send({type:'file',file:'ar.tzf',lang:'ar',beam,x:new Float32Array(16000)});assert.ok(r.some(x=>x.type==='filedone'));console.log('PASS: real file processing beam='+beam)}
+ // The updated file protocol keeps a single recognizer state across chunks.
+ r=await send({type:'fileBegin',file:'ar.tzf',lang:'ar',beam:1});assert.equal(r[0].type,'fileReady');
+ const total=process.argv.includes('--long')?5571*16000:60*16000;let sent=0;
+ while(sent<total){const n=Math.min(80000,total-sent);r=await send({type:'fileChunk',x:new Float32Array(n)});sent+=n;assert.equal(r.find(x=>x.type==='fileChunkDone').samples,sent)}
+ r=await send({type:'fileEnd'});assert.ok(r.some(x=>x.type==='filedone'));console.log('PASS: continuous file protocol through real TinyASR, '+total/16000+' seconds of synthetic silence');
+
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

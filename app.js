@@ -185,7 +185,7 @@ document.querySelectorAll('.close-dialog').forEach(b=>b.onclick=()=>b.closest('d
 const UP='vendor/tinyasr/', CACHE='midad-tinyasr-'+MidadAssetManifest.revision;
 let worker=null,engineLoaded=false,loadPromise=null,waiter=null,generation=0,abortFetch=null, mic=null,tick=0,startedAt=0,selectedFile=null,mediaUrl=null, recorderBlob=null;
 let committed=[],openWords=[],tailWords=[],recordingChunks=[],live=null,phase='idle',pendingAudio=[],actions=[],stopRequested=false,micPausedForNote=false,micHadText=false,flushSeq=0,drainId=0,drainTimer=0,stopFlushId=0,stopFlushTimer=0,captureStopPromise=null,captureStopResolve=null;
-let fileAt=0,fileBatches=[],fileManualRunning=false,fileDone=false,fileHadText=false;
+let fileAt=0,fileBatches=[],fileManualRunning=false,fileDone=false,fileHadText=false,fileAbort=null,fileLastSave=0;
 function status(s,kind=''){$('status').textContent=s;$('status').className='status'+(kind?' '+kind:'')}
 function progress(n){$('progress').hidden=n===null;if(n!==null)$('progress').value=Math.min(100,Math.max(0,n))}
 function setBusy(b){
@@ -193,7 +193,7 @@ function setBusy(b){
  $('micTab').disabled=!isIdle;$('fileTab').disabled=!isIdle;$('language').disabled=!isIdle;$('quality').disabled=!isIdle;$('prepareModel').disabled=!isIdle;
  $('micTestBtn').disabled=!isIdle;$('micBtn').disabled=!isIdle&&!isMic;$('micBtn').classList.toggle('danger',isMic);$('micCircle').classList.toggle('recording',isMic);
  $('micBtn').textContent=isMic?'■ إيقاف الإملاء':'● بدء الإملاء';
- $('fileInput').disabled=!isIdle;$('transcribeBtn').disabled=!isIdle||!selectedFile;
+ $('fileInput').disabled=!isIdle;$('fileReader').disabled=!isIdle;$('transcribeBtn').disabled=!isIdle||!selectedFile;
  $('cancelBtn').hidden=isIdle||isMic;
  for(const id of ['newBtn','docSelect','deleteDoc','duplicateDoc','trashBtn','importAll','quickDocx','exportBtn','searchBtn','findNext','replaceAll','cleanBtn','printBtn'])$(id).disabled=!isIdle;
  for(const id of ['addFootnote','addFootnote2','deleteWord','lineBtn','paraBtn','heading1Btn','heading2Btn'])$(id).disabled=!canTools;
@@ -248,7 +248,7 @@ function ensureEngine(){
   if(!wasm||!WebAssembly.validate(wasm))wasm=await fetchAsset('web/tinyasr.wasm',{signal});
   const [vad,para]=await Promise.all([fetchAsset('models/silero_vad.onnx.gz',{signal}).then(gunzip),fetchAsset('models/tinypar.tpar.gz',{signal}).then(gunzip)]);
   if(g!==generation)throw Error('أُلغيت العملية');
-  worker=new Worker('vendor/tinyasr-worker.js?v=1.1');worker.onmessage=handleWorker;worker.onerror=e=>{e.preventDefault();fail(Error(e.message||'تعذر تشغيل محرك التعرف'))};
+  worker=new Worker('vendor/tinyasr-worker.js?v=1.2');worker.onmessage=handleWorker;worker.onerror=e=>{e.preventDefault();fail(Error(e.message||'تعذر تشغيل محرك التعرف'))};
   const transfers=[wasm,vad];if(para)transfers.push(para);await request({type:'init',wasm,vad,para,threads:1},'ready',transfers);
   const buf=await gunzip(await fetchAsset('models/ar.tzf.gz',{show:true,signal}));
   if(g!==generation)throw Error('أُلغيت العملية');
@@ -323,7 +323,7 @@ async function finishMicSegment(){
 function appendFileBatch(list){
  const text=joinWords(list);if(!text)return;
  const r=MidadLive.compose(editor.value,fileAt,fileAt,text);
- editor.setRangeText(r.replacement,fileAt,fileAt,'end');fileAt=r.caret;setCaret(fileAt);changed();fileHadText=true;if(fileAt>=editor.value.length-1)editor.scrollTop=editor.scrollHeight
+ editor.setRangeText(r.replacement,fileAt,fileAt,'end');fileAt=r.caret;setCaret(fileAt);changed();fileHadText=true;if(Date.now()-fileLastSave>=10000){fileLastSave=Date.now();save()}if(fileAt>=editor.value.length-1)editor.scrollTop=editor.scrollHeight
 }
 function finishFile(){
  if(fileManualRunning)return;
@@ -365,6 +365,7 @@ function handleWorker(e){
  else if(m.type==='stopped')finishMicSegment()
 }
 function resetFlow(){
+ fileAbort?.abort();fileAbort=null;
  clearTimeout(drainTimer);clearTimeout(stopFlushTimer);live=null;phase='idle';actions=[];pendingAudio=[];recordingChunks=[];fileBatches=[];fileManualRunning=false;fileDone=false;stopRequested=false;micPausedForNote=false;captureStopPromise=null;
  if(captureStopResolve){captureStopResolve();captureStopResolve=null}
 }
@@ -433,20 +434,42 @@ function stopMic(){
  if(phase==='stream')requestDrain();else if(phase!=='draining')stopCaptureWithFlush()
 }
 $('micBtn').onclick=()=>busy==='recording'?stopMic():startMic();
-function chooseFile(f){if(!f||busy!=='idle')return;if(f.size>250*1024*1024){toast('هذا الملف كبير جداً للمعالجة المحلية. قسّمه إلى ملفات أصغر من 250 ميغابايت.');return}selectedFile=f;$('fileName').hidden=false;$('fileName').textContent=f.name+' · '+(f.size/1e6).toFixed(1)+' م.ب';$('transcribeBtn').disabled=false;setAudio(f);status('اختر اللهجة واضغط بدء التفريغ.')}
+function chooseFile(f){if(!f||busy!=='idle')return;selectedFile=f;$('fileName').hidden=false;$('fileName').textContent=f.name+' · '+(f.size/1e6).toFixed(1)+' م.ب';$('transcribeBtn').disabled=false;setAudio(f);status('اختر اللهجة واضغط بدء التفريغ.')}
 $('dropZone').onclick=()=>{if(busy==='idle')$('fileInput').click()};
 $('dropZone').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('dropZone').click()}};
 $('fileInput').onchange=()=>chooseFile($('fileInput').files[0]);$('dropZone').ondragover=e=>{e.preventDefault();if(busy==='idle')$('dropZone').classList.add('drag')};$('dropZone').ondragleave=()=>$('dropZone').classList.remove('drag');$('dropZone').ondrop=e=>{e.preventDefault();$('dropZone').classList.remove('drag');chooseFile(e.dataTransfer.files[0])};
+function formatDuration(seconds){const n=Math.max(0,Math.floor(seconds||0));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(v=>String(v).padStart(2,'0')).join(':')}
 $('transcribeBtn').onclick=async()=>{
  if(busy!=='idle'||!selectedFile)return;
- const at=cursor.end;resetFlow();fileAt=at;fileHadText=false;setBusy('loading');const g=generation;let ctx;
+ const at=cursor.end,source=selectedFile,lang=$('language').value,beam=Number($('quality').value),preferred=$('fileReader').value;
+ resetFlow();fileAt=at;fileHadText=false;fileLastSave=Date.now();setBusy('loading');const g=generation;const ctrl=new AbortController();fileAbort=ctrl;
+ let mode='';let total=0;
  try{
-  await ensureEngine();if(g!==generation)return;status('قراءة الملف وتحويله إلى صوت أحادي…');ctx=new AudioContext();const dec=await ctx.decodeAudioData(await selectedFile.arrayBuffer());await ctx.close();ctx=null;if(g!==generation)return;
-  if(!dec.duration)throw Error('الملف الصوتي فارغ');if(dec.duration>3600)throw Error('مدة الملف تتجاوز ساعة؛ قسّمه إلى مقاطع أقصر لتقليل استهلاك الذاكرة');
-  const off=new OfflineAudioContext(1,Math.ceil(dec.duration*16000),16000),src=off.createBufferSource();src.buffer=dec;src.connect(off.destination);src.start();
-  const x=(await off.startRendering()).getChannelData(0).slice();if(g!==generation)return;
-  setCaret(at);setBusy('file');status('جارٍ تفريغ الملف محلياً وإدراجه في المحرر…');progress(0);worker.postMessage({type:'file',file:'ar.tzf',x,lang:$('language').value,beam:Number($('quality').value)},[x.buffer])
- }catch(err){if(g===generation)fail(err)}finally{ctx?.close().catch(()=>{})}
+  await ensureEngine();if(g!==generation)return;
+  setCaret(at);setBusy('file');status('تهيئة قراءة الملف الصوتي…');progress(null);
+  await request({type:'fileBegin',file:'ar.tzf',lang,beam},'fileReady');
+  const result=await MidadFileAudio.processFile(source,{
+   signal:ctrl.signal,preferred,
+   onMode:(m,d)=>{
+    if(g!==generation)return;
+    mode=m;total=d||0;progress(total?0:null);
+    if(m==='incremental')status('قراءة تدريجية وتفريغ محلي للملف…');
+    else if(m==='fallback')status('القارئ التدريجي غير متاح لهذا الترميز؛ نجرّب قارئ المتصفح المتوافق…');
+    else status('قراءة الملف بوساطة المتصفح؛ قد تحتاج ذاكرة إضافية…')
+   },
+   onChunk:async(pcm,info)=>{
+    if(g!==generation||ctrl.signal.aborted)throw Error('أُلغيت العملية');
+    await request({type:'fileChunk',x:pcm},'fileChunkDone',[pcm.buffer]);
+    if(g!==generation||ctrl.signal.aborted)throw Error('أُلغيت العملية');
+    const d=info.total||total,p=d?Math.min(99,100*info.seconds/d):null;progress(p);
+    status('جارٍ التفريغ '+(mode==='incremental'?'التدريجي':'المحلي')+'… '+formatDuration(info.seconds)+(d?' / '+formatDuration(d)+' ('+Math.floor(p)+'٪)':''));
+   }
+  });
+  if(g!==generation)return;
+  status('جارٍ تثبيت المقاطع الأخيرة…');await request({type:'fileEnd'},'filedone');
+  if(g!==generation)return;fileDone=true;finishFile();
+ }catch(err){if(g===generation)fail(err)}
+ finally{if(fileAbort===ctrl)fileAbort=null}
 };
 $('cancelBtn').onclick=()=>{closeMic();resetEngine('أُلغيت العملية');resetFlow();setBusy('idle');progress(null);save();status('أُلغيت العملية، وحُفظ النص الذي تم إدراجه في المحرر.');$('micHint').textContent='ضع المؤشر في المحرر ثم ابدأ الإملاء.'};
 $('prepareModel').onclick=async()=>{if(busy!=='idle')return;if(engineLoaded){toast('المحرك جاهز بالفعل');return}setBusy('loading');const g=generation;try{await ensureEngine();if(g===generation){setBusy('idle');toast('تم تجهيز المحرك والتحقق من الملفات')}}catch(err){if(g===generation)fail(err)}};
