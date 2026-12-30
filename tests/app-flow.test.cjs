@@ -1,0 +1,58 @@
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),crypto=require('node:crypto');
+const source=path.join(__dirname,'..');
+const scripts=['storage.js','asset-manifest.js','live-edit.js','docx-export.js','app.js'];
+function harness(initial = {}, corruptAsset=false) {
+ const storage=new Map(Object.entries(initial));const els=new Map(),events=new Map();let ids=0;
+ function E(id=''){
+  const options=id==='language'?['ar','ar-Gulf'].map(value=>({value})):id==='quality'?['1','4'].map(value=>({value})):[];
+  const value={fontSize:'22',language:'ar',theme:'system',quality:'1'}[id]||'';
+  const ev=new Map();return {id,value,options,style:{},dataset:{},hidden:false,open:false,disabled:false,children:[],textContent:'',selectionStart:0,selectionEnd:0,scrollHeight:0,
+   classList:{toggle(){},add(){},remove(){}},replaceChildren(){this.children=[];if(id==='docSelect')this.options=[]},
+   append(...o){this.children.push(...o);if(id==='docSelect')this.options.push(...o)},
+   addEventListener(k,f,opts){ev.set(k,{f,opts})},setAttribute(){},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b},
+   focus(){},select(){},click(){this.onclick?.()},remove(){},showModal(){this.open=true},
+   close(){this.open=false;const e=ev.get('close');if(e){e.f();if(e.opts?.once)ev.delete('close')}},
+   closest(){return this},setRangeText(v,a,b){this.value=this.value.slice(0,a)+v+this.value.slice(b);this.setSelectionRange(a+v.length,a+v.length)}
+  }
+ }
+ const $=id=>{if(!els.has(id))els.set(id,E(id));return els.get(id)};
+ const context=vm.createContext({console,crypto:crypto.webcrypto,
+   setTimeout,clearTimeout,setInterval,clearInterval,URL,Blob,Response,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,DecompressionStream,
+   window:{isSecureContext:true,addEventListener:(k,f)=>events.set(k,f)},
+   document:{getElementById:$,createElement:()=>E('created'+(++ids)),querySelectorAll:()=>[],addEventListener(){},documentElement:{dataset:{}},body:E('body'),baseURI:'https://midad.invalid/project/'},
+   navigator:{mediaDevices:{getUserMedia(){}}},
+   localStorage:{getItem:k=>storage.has(k)?storage.get(k):null,setItem(k,v){storage.set(k,String(v))}},
+   confirm:()=>true,alert(){},
+   fetch:async url=>{const rel=new URL(url).pathname.replace(/^\/project\//,'');let b=fs.readFileSync(path.join(source,rel));if(corruptAsset)b=Buffer.from(b.map((v,i)=>i===0?v^1:v));return new Response(b)},
+   caches:undefined,WebAssembly});
+ for(const f of scripts)vm.runInContext(fs.readFileSync(path.join(source,f),'utf8'),context,{filename:f});
+ return {context,els,storage,events,run:code=>vm.runInContext(code,context)};
+}
+const starting=JSON.stringify({docs:[{id:'1',title:'أ',text:'متن',notes:[]},{id:'2',title:'ب',text:'نص',notes:[]}],currentId:'1'});
+test('app integration: mutation, saving, notes, duplication, trash, restore, import and preferences',async()=>{
+ const h=harness({'midad.documents.v1':starting});const get=()=>JSON.parse(h.storage.get('midad.documents.v1'));
+ assert.equal(h.els.get('editor').value,'متن');
+ h.run("editor.value='متن جديد';editor.setSelectionRange(8,8);changed();save()");assert.equal(get().docs[0].text,'متن جديد');
+ h.els.get('addFootnote').onclick();h.els.get('noteBody').value='مرجع';h.els.get('saveNote').onclick();assert.equal(get().docs[0].notes[0].text,'مرجع');
+ h.els.get('duplicateDoc').onclick();assert.equal(get().docs.length,3);assert.notEqual(get().docs[0].id,'1');
+ h.els.get('deleteDoc').onclick();assert.equal(get().trash.length,1);assert.equal(get().docs.length,2);
+ h.els.get('trashBtn').onclick();h.els.get('trashList').children[0].children[1].onclick();assert.equal(get().trash.length,0);assert.equal(get().docs.length,3);
+ const input=h.els.get('importInput');input.files=[{size:200,text:async()=>JSON.stringify({version:1,document:{title:'مستورد',text:'متن[1]',notes:[{number:1,text:'مرجع'}]}})}];
+ await input.onchange();assert.equal(get().docs.length,4);
+ input.files=[{size:100,text:async()=>JSON.stringify({version:1,document:{title:'خطأ',text:'نص',notes:[{number:1,text:'أ'},{number:1,text:'ب'}]}})}];
+ await input.onchange();assert.equal(get().docs.length,4);
+ h.els.get('theme').value='dark';h.els.get('theme').onchange();assert.equal(JSON.parse(h.storage.get('midad.prefs.v1')).theme,'dark');
+});
+test('app integration: corruption stays intact and user can recover',()=>{
+ const h=harness({'midad.documents.v1':'CORRUPT','midad.documents.v1.previous':starting});
+ assert.equal(h.els.get('storageWarning').hidden,false);assert.equal(h.storage.get('midad.documents.v1'),'CORRUPT');
+ h.run("editor.value='استعدت نسخة';changed();save()");assert.equal(h.storage.get('midad.documents.v1'),'CORRUPT');
+ h.els.get('acceptRecovery').onclick();assert.ok([...h.storage].some(([k,v])=>k.includes('quarantine')&&v==='CORRUPT'));assert.equal(h.els.get('storageWarning').hidden,true);
+});
+test('app integration: asset loader validates pinned bytes and rejects corruption',async()=>{
+ const h=harness(),bad=harness({},true);
+ const b=await h.run("fetchAsset('models/ar.tzf.gz')");
+ assert.equal(b.byteLength,31288207);
+ await assert.rejects(bad.run("fetchAsset('web/tinyasr.wasm')"),/بصمة غير مطابقة/);
+});
