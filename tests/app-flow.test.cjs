@@ -10,7 +10,7 @@ function harness(initial = {}, corruptAsset=false) {
   const ev=new Map();return {id,value,options,style:{},dataset:{},hidden:false,open:false,disabled:false,children:[],textContent:'',selectionStart:0,selectionEnd:0,scrollHeight:0,
    classList:{toggle(){},add(){},remove(){}},replaceChildren(){this.children=[];if(id==='docSelect')this.options=[]},
    append(...o){this.children.push(...o);if(id==='docSelect')this.options.push(...o)},
-   addEventListener(k,f,opts){ev.set(k,{f,opts})},setAttribute(){},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b},
+   addEventListener(k,f,opts){ev.set(k,{f,opts})},setAttribute(k,v){this[k]=v},hasAttribute(k){return this[k]!=null},removeAttribute(k){delete this[k]},pause(){},load(){},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b},
    focus(){},select(){},click(){this.onclick?.()},remove(){},showModal(){this.open=true},
    close(){this.open=false;const e=ev.get('close');if(e){e.f();if(e.opts?.once)ev.delete('close')}},
    closest(){return this},setRangeText(v,a,b){this.value=this.value.slice(0,a)+v+this.value.slice(b);this.setSelectionRange(a+v.length,a+v.length)}
@@ -72,4 +72,42 @@ test('app accepts a file above the previous limits and completes acknowledged st
  assert.match(h.els.get('status').textContent,/اكتمل التفريغ/);
  assert.match(h.els.get('editor').value,/اختبار/);
  assert.deepEqual(JSON.parse(h.run('JSON.stringify(testMessages)')),['fileBegin','fileChunk','fileChunk','fileEnd']);
+});
+test('selecting video enables transcription, preview and original download; switching to audio resets preview',async()=>{
+ const h=harness({'midad.documents.v1':starting});
+ h.context.videoFixture=new File([fs.readFileSync(path.join(source,'tests/fixtures/video-pcm.mp4'))],'lecture.mp4',{type:'video/mp4'});
+ h.context.audioFixture=new File([new Uint8Array(24)],'lecture.m4a',{type:'audio/mp4'});
+ h.run('chooseFile(videoFixture)');
+ assert.equal(h.els.get('videoPreview').hidden,false);assert.equal(h.els.get('audio').hidden,true);
+ assert.equal(h.els.get('downloadAudio').textContent,'تنزيل الفيديو الأصلي');
+ assert.equal(h.els.get('transcribeBtn').disabled,false);
+ assert.match(h.els.get('status').textContent,/مساره الصوتي/);
+ h.run('globalThis.downloaded=null; saveFile=(b,n,t)=>{downloaded=[b,n,t]}');
+ h.els.get('downloadAudio').onclick();
+ assert.equal(h.context.downloaded[0],h.context.videoFixture);assert.equal(h.context.downloaded[1],'lecture.mp4');
+ h.run("switchTab('mic')");assert.equal(h.els.get('audioWrap').hidden,true);
+ h.run("switchTab('file')");assert.equal(h.els.get('videoPreview').hidden,false);assert.equal(h.els.get('audioWrap').hidden,false);
+ h.run('chooseFile(audioFixture)');
+ assert.equal(h.els.get('videoPreview').hidden,true);assert.equal(h.els.get('audio').hidden,false);
+ assert.equal(h.els.get('downloadAudio').textContent,'تنزيل نسخة من الصوت');
+ assert.equal(h.els.get('videoPreview').src,undefined);
+});
+test('link controller verifies before transcription, invalidates edited URL and preserves local documents',async()=>{
+ const h=harness({'midad.documents.v1':starting});
+ h.run(`globalThis.testMessages=[];globalThis.verifiedCalls=[];globalThis.MidadFileAudio={...MidadFileAudio,
+  inspectUrl:async(raw)=>{verifiedCalls.push(raw);return {url:raw,duration:12,video:true}},
+  processUrl:async(url,opts)=>{verifiedCalls.push(url);opts.onMode('incremental',12);await opts.onChunk(new Float32Array(80000),{seconds:5,total:12});return {seconds:5}}
+ };
+ engineLoaded=true;worker={postMessage(m){testMessages.push(m.type);if(m.type==='fileBegin')handleWorker({data:{type:'fileReady'}});if(m.type==='fileChunk'){handleWorker({data:{type:'events',ev:[{type:'commit',words:[{text:'نص الرابط'}]}]}});handleWorker({data:{type:'fileChunkDone'}})}if(m.type==='fileEnd')handleWorker({data:{type:'filedone'}})}};
+ switchTab('link'); $('linkInput').value='https://example.com/one.mp4';$('linkInput').oninput();
+ `);
+ assert.equal(h.els.get('linkTranscribeBtn').disabled,true);assert.equal(h.els.get('linkPanel').hidden,false);
+ await h.els.get('checkLink').onclick();assert.equal(h.els.get('linkTranscribeBtn').disabled,false);assert.match(h.els.get('linkMeta').textContent,/فيديو/);
+ h.run("$('linkInput').value='https://example.com/two.mp4';$('linkInput').oninput()");
+ assert.equal(h.els.get('linkTranscribeBtn').disabled,true);
+ await h.els.get('checkLink').onclick();await h.els.get('linkTranscribeBtn').onclick();
+ assert.match(h.els.get('editor').value,/نص الرابط/);
+ assert.deepEqual(JSON.parse(h.run('JSON.stringify(testMessages)')),['fileBegin','fileChunk','fileEnd']);
+ assert.deepEqual(JSON.parse(h.run('JSON.stringify(verifiedCalls)')),['https://example.com/one.mp4','https://example.com/two.mp4','https://example.com/two.mp4']);
+ assert.ok(![...h.storage.values()].some(v=>v.includes('example.com')));
 });

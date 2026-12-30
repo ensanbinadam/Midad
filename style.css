@@ -58,3 +58,13 @@
  :root[data-theme="system"] a{color:#a7e4cc}
  :root[data-theme="system"] .toolbar button:hover{background:#355649}
 }
+
+/* معاينة اختيارية للملف المرئي، لا تُستخدم في التفريغ. */
+#videoPreview{display:block;width:100%;max-width:100%;max-height:280px;border-radius:10px;background:#172622;object-fit:contain}
+
+/* Direct-link source */
+.link-input{display:block;width:100%;max-width:100%;min-width:0;background:#f9fbfa;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:10px 11px;font-size:14px;text-align:left}
+.link-input::placeholder{color:var(--muted);font-size:13px}
+.link-meta{background:var(--pale);border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin-top:12px;font-size:13px;line-height:1.7;overflow-wrap:anywhere;color:var(--ink)}
+[data-theme="dark"] .link-input{background:#233a32;color:#d3e9df}
+.tabs .tab{min-width:0;line-height:1.4;white-space:normal}

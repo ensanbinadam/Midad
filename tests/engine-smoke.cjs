@@ -20,6 +20,16 @@ async function main(){
  const total=process.argv.includes('--long')?5571*16000:60*16000;let sent=0;
  while(sent<total){const n=Math.min(80000,total-sent);r=await send({type:'fileChunk',x:new Float32Array(n)});sent+=n;assert.equal(r.find(x=>x.type==='fileChunkDone').samples,sent)}
  r=await send({type:'fileEnd'});assert.ok(r.some(x=>x.type==='filedone'));console.log('PASS: continuous file protocol through real TinyASR, '+total/16000+' seconds of synthetic silence');
+ // Feed real audio decoded from a local MP4 into the real WASM recognizer.
+ require('../file-audio.js');
+ const video=new File([fs.readFileSync(path.join(__dirname,'fixtures/video-pcm.mp4'))],'video-pcm.mp4',{type:'video/mp4'});
+ r=await send({type:'fileBegin',file:'ar.tzf',lang:'ar',beam:1});assert.equal(r[0].type,'fileReady');let videoSamples=0;
+ const result=await MidadFileAudio.processFile(video,{onChunk:async x=>{
+  r=await send({type:'fileChunk',x});videoSamples+=x.length;assert.equal(r.find(m=>m.type==='fileChunkDone').samples,videoSamples);
+ }});
+ r=await send({type:'fileEnd'});assert.ok(r.some(x=>x.type==='filedone'));
+ assert.equal(result.seconds,12);assert.equal(videoSamples,192000);
+ console.log('PASS: real MP4 audio extraction through real TinyASR (synthetic test tone, 12 seconds)');
 
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

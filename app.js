@@ -185,15 +185,16 @@ document.querySelectorAll('.close-dialog').forEach(b=>b.onclick=()=>b.closest('d
 const UP='vendor/tinyasr/', CACHE='midad-tinyasr-'+MidadAssetManifest.revision;
 let worker=null,engineLoaded=false,loadPromise=null,waiter=null,generation=0,abortFetch=null, mic=null,tick=0,startedAt=0,selectedFile=null,mediaUrl=null, recorderBlob=null;
 let committed=[],openWords=[],tailWords=[],recordingChunks=[],live=null,phase='idle',pendingAudio=[],actions=[],stopRequested=false,micPausedForNote=false,micHadText=false,flushSeq=0,drainId=0,drainTimer=0,stopFlushId=0,stopFlushTimer=0,captureStopPromise=null,captureStopResolve=null;
-let fileAt=0,fileBatches=[],fileManualRunning=false,fileDone=false,fileHadText=false,fileAbort=null,fileLastSave=0;
+let fileAt=0,fileBatches=[],fileManualRunning=false,fileDone=false,fileHadText=false,fileAbort=null,fileLastSave=0,verifiedLink=null;
 function status(s,kind=''){$('status').textContent=s;$('status').className='status'+(kind?' '+kind:'')}
 function progress(n){$('progress').hidden=n===null;if(n!==null)$('progress').value=Math.min(100,Math.max(0,n))}
 function setBusy(b){
  busy=b;const isIdle=b==='idle',isMic=b==='recording',canTools=isIdle||isMic||b==='file';
- $('micTab').disabled=!isIdle;$('fileTab').disabled=!isIdle;$('language').disabled=!isIdle;$('quality').disabled=!isIdle;$('prepareModel').disabled=!isIdle;
+ $('micTab').disabled=!isIdle;$('fileTab').disabled=!isIdle;$('linkTab').disabled=!isIdle;$('language').disabled=!isIdle;$('quality').disabled=!isIdle;$('prepareModel').disabled=!isIdle;
  $('micTestBtn').disabled=!isIdle;$('micBtn').disabled=!isIdle&&!isMic;$('micBtn').classList.toggle('danger',isMic);$('micCircle').classList.toggle('recording',isMic);
  $('micBtn').textContent=isMic?'■ إيقاف الإملاء':'● بدء الإملاء';
  $('fileInput').disabled=!isIdle;$('fileReader').disabled=!isIdle;$('transcribeBtn').disabled=!isIdle||!selectedFile;
+ $('linkInput').disabled=!isIdle;$('checkLink').disabled=!isIdle||!$('linkInput').value.trim();$('linkTranscribeBtn').disabled=!isIdle||!verifiedLink;
  $('cancelBtn').hidden=isIdle||isMic;
  for(const id of ['newBtn','docSelect','deleteDoc','duplicateDoc','trashBtn','importAll','quickDocx','exportBtn','searchBtn','findNext','replaceAll','cleanBtn','printBtn'])$(id).disabled=!isIdle;
  for(const id of ['addFootnote','addFootnote2','deleteWord','lineBtn','paraBtn','heading1Btn','heading2Btn'])$(id).disabled=!canTools;
@@ -206,8 +207,8 @@ function setBusy(b){
  $('liveNotice').hidden=!(isMic||b==='file'||b==='finishing');
  $('liveNoticeText').textContent=b==='file'?'يُدرج النص مباشرة في المستند. يمكنك إضافة علامات الترقيم والحواشي من الأدوات.':'يُكتب الكلام مباشرةً هنا. استخدم أدوات الترقيم والحواشي، وأوقف الإملاء لتعديل المتن بحرية.';
 }
-function switchTab(t){if(busy!=='idle')return;sourceType=t;$('micPanel').hidden=t!=='mic';$('filePanel').hidden=t!=='file';for(const k of ['mic','file']){$(k+'Tab').classList.toggle('active',k===t);$(k+'Tab').setAttribute('aria-selected',String(k===t))}}
-$('micTab').onclick=()=>switchTab('mic');$('fileTab').onclick=()=>switchTab('file');
+function switchTab(t){if(busy!=='idle')return;sourceType=t;for(const k of ['mic','file','link']){$(k+'Panel').hidden=k!==t;$(k+'Tab').classList.toggle('active',k===t);$(k+'Tab').setAttribute('aria-selected',String(k===t))}setAudio(t==='file'?selectedFile:t==='mic'?recorderBlob:null)}
+$('micTab').onclick=()=>switchTab('mic');$('fileTab').onclick=()=>switchTab('file');$('linkTab').onclick=()=>switchTab('link');
 async function verifyBytes(buffer,expected,path){
  if(buffer.byteLength!==expected.bytes)throw Error('حجم غير مطابق: '+path);
  if(!globalThis.crypto?.subtle)throw Error('يلزم HTTPS أو localhost للتحقق من سلامة المحرك');
@@ -270,7 +271,7 @@ function renderLive(){
 }
 function finishCapture(){
  clearTimeout(stopFlushTimer);stopFlushId=0;closeMic();
- if(recordingChunks.length){setAudio(wav(recordingChunks));recordingChunks=[]}
+ if(recordingChunks.length){recorderBlob=wav(recordingChunks);setAudio(recorderBlob);recordingChunks=[]}
  if(captureStopResolve){const resolve=captureStopResolve;captureStopResolve=null;resolve()}
 }
 function stopCaptureWithFlush(){
@@ -402,7 +403,24 @@ $('micTestBtn').onclick=async()=>{
 };
 function fail(err){closeMic();resetEngine(err?.message);resetFlow();clearInterval(tick);setBusy('idle');progress(null);save();status('تعذر إكمال العملية، وحُفظ النص الظاهر: '+(err?.message||err),'error');$('micHint').textContent='ضع المؤشر في المحرر ثم ابدأ الإملاء.'}
 let audioSourceBlob=null;
-function setAudio(b){audioSourceBlob=b;if(mediaUrl)URL.revokeObjectURL(mediaUrl);mediaUrl=URL.createObjectURL(b);$('audio').src=mediaUrl;$('audioWrap').hidden=false}
+function setAudio(b){
+ const video=MidadFileAudio.isVideoFile(b);
+ for(const id of ['audio','videoPreview']){
+  const player=$(id);player.pause();player.removeAttribute('src');player.load();player.hidden=true;
+ }
+ if(mediaUrl)URL.revokeObjectURL(mediaUrl);
+ audioSourceBlob=b;mediaUrl=null;$('previewHint').hidden=true;
+ if(!b){$('audioWrap').hidden=true;return}
+ mediaUrl=URL.createObjectURL(b);
+ const player=$(video?'videoPreview':'audio');
+ player.hidden=false;player.src=mediaUrl;$('audioWrap').hidden=false;
+ $('previewLabel').textContent=video?'معاينة الفيديو الأصلي':'الاستماع إلى المصدر';
+ $('downloadAudio').textContent=video?'تنزيل الفيديو الأصلي':'تنزيل نسخة من الصوت';
+ $('previewHint').hidden=true;
+}
+for(const id of ['audio','videoPreview'])$(id).addEventListener('error',()=>{
+ const player=$(id);if(!player.hidden&&player.hasAttribute('src')&&player.error){$('previewHint').hidden=false}
+});
 $('downloadAudio').onclick=()=>{if(audioSourceBlob)saveFile(audioSourceBlob,audioSourceBlob.name||'midad-recording.wav',audioSourceBlob.type||'application/octet-stream')};
 function closeMic(){if(!mic)return;const m=mic;mic=null;try{m.node?.disconnect();m.stream?.getTracks().forEach(t=>t.stop());m.ctx?.close().catch(()=>{})}catch{}clearInterval(tick)}
 function updateTime(){const seconds=Math.floor((Date.now()-startedAt)/1000);$('time').textContent=String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0')}
@@ -434,26 +452,49 @@ function stopMic(){
  if(phase==='stream')requestDrain();else if(phase!=='draining')stopCaptureWithFlush()
 }
 $('micBtn').onclick=()=>busy==='recording'?stopMic():startMic();
-function chooseFile(f){if(!f||busy!=='idle')return;selectedFile=f;$('fileName').hidden=false;$('fileName').textContent=f.name+' · '+(f.size/1e6).toFixed(1)+' م.ب';$('transcribeBtn').disabled=false;setAudio(f);status('اختر اللهجة واضغط بدء التفريغ.')}
+function chooseFile(f){if(!f||busy!=='idle')return;selectedFile=f;$('fileName').hidden=false;$('fileName').textContent=f.name+' · '+(f.size/1e6).toFixed(1)+' م.ب';$('transcribeBtn').disabled=false;setAudio(f);status(MidadFileAudio.isVideoFile(f)?'تم اختيار الفيديو. سيُستخرج مساره الصوتي محليًا؛ اختر اللغة واضغط بدء التفريغ.':'اختر اللغة واضغط بدء التفريغ.')}
 $('dropZone').onclick=()=>{if(busy==='idle')$('fileInput').click()};
 $('dropZone').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('dropZone').click()}};
 $('fileInput').onchange=()=>chooseFile($('fileInput').files[0]);$('dropZone').ondragover=e=>{e.preventDefault();if(busy==='idle')$('dropZone').classList.add('drag')};$('dropZone').ondragleave=()=>$('dropZone').classList.remove('drag');$('dropZone').ondrop=e=>{e.preventDefault();$('dropZone').classList.remove('drag');chooseFile(e.dataTransfer.files[0])};
 function formatDuration(seconds){const n=Math.max(0,Math.floor(seconds||0));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(v=>String(v).padStart(2,'0')).join(':')}
-$('transcribeBtn').onclick=async()=>{
- if(busy!=='idle'||!selectedFile)return;
- const at=cursor.end,source=selectedFile,lang=$('language').value,beam=Number($('quality').value),preferred=$('fileReader').value;
+function clearLinkVerification(){verifiedLink=null;$('linkMeta').hidden=true;$('linkMeta').textContent='';$('linkTranscribeBtn').disabled=true}
+$('linkInput').oninput=()=>{clearLinkVerification();$('checkLink').disabled=busy!=='idle'||!$('linkInput').value.trim()};
+$('linkInput').onkeydown=e=>{if(e.key==='Enter'&&busy==='idle'&&!$('checkLink').disabled){e.preventDefault();$('checkLink').click()}};
+$('checkLink').onclick=async()=>{
+ if(busy!=='idle')return;
+ clearLinkVerification();
+ const raw=$('linkInput').value,ctrl=new AbortController();
+ fileAbort=ctrl;setBusy('checking');status('جارٍ التحقق من الرابط والمسار الصوتي…');progress(null);
+ try{
+  const info=await MidadFileAudio.inspectUrl(raw,{signal:ctrl.signal});
+  if(ctrl.signal.aborted||fileAbort!==ctrl)return;
+  verifiedLink={...info,raw};
+  $('linkMeta').textContent=(info.video?'فيديو':'صوت')+' · '+(info.duration?'المدة '+formatDuration(info.duration):'المدة غير متاحة مسبقًا')+' · متاح للقراءة التدريجية';
+  $('linkMeta').hidden=false;status('تم التحقق من المسار الصوتي. اختر اللغة وابدأ التفريغ.','success');
+ }catch(err){if(!ctrl.signal.aborted&&fileAbort===ctrl)status('تعذر التحقق: '+err.message,'error')}
+ finally{if(fileAbort===ctrl){fileAbort=null;setBusy('idle')}}
+};
+$('transcribeBtn').onclick=()=>{if(selectedFile)return transcribeMedia(selectedFile,false)};
+$('linkTranscribeBtn').onclick=()=>{
+ if(!verifiedLink||verifiedLink.raw!==$('linkInput').value){clearLinkVerification();status('تحقق من الرابط أولًا.');return}
+ return transcribeMedia(verifiedLink.url,true);
+};
+async function transcribeMedia(source,remote){
+ if(busy!=='idle'||!source)return;
+ const at=cursor.end,lang=$('language').value,beam=Number($('quality').value),preferred=remote?'auto':$('fileReader').value;
  resetFlow();fileAt=at;fileHadText=false;fileLastSave=Date.now();setBusy('loading');const g=generation;const ctrl=new AbortController();fileAbort=ctrl;
  let mode='';let total=0;
  try{
   await ensureEngine();if(g!==generation)return;
-  setCaret(at);setBusy('file');status('تهيئة قراءة الملف الصوتي…');progress(null);
+  setCaret(at);setBusy('file');status(remote?'تهيئة قراءة المسار الصوتي من الرابط…':'تهيئة قراءة المسار الصوتي…');progress(null);
   await request({type:'fileBegin',file:'ar.tzf',lang,beam},'fileReady');
-  const result=await MidadFileAudio.processFile(source,{
+  const process=remote?MidadFileAudio.processUrl:MidadFileAudio.processFile;
+  await process(source,{
    signal:ctrl.signal,preferred,
    onMode:(m,d)=>{
     if(g!==generation)return;
     mode=m;total=d||0;progress(total?0:null);
-    if(m==='incremental')status('قراءة تدريجية وتفريغ محلي للملف…');
+    if(m==='incremental')status(remote?'قراءة الصوت من الرابط تدريجيًا وتفريغه محليًا…':'استخراج المسار الصوتي تدريجيًا وتفريغه محليًا…');
     else if(m==='fallback')status('القارئ التدريجي غير متاح لهذا الترميز؛ نجرّب قارئ المتصفح المتوافق…');
     else status('قراءة الملف بوساطة المتصفح؛ قد تحتاج ذاكرة إضافية…')
    },
@@ -462,7 +503,7 @@ $('transcribeBtn').onclick=async()=>{
     await request({type:'fileChunk',x:pcm},'fileChunkDone',[pcm.buffer]);
     if(g!==generation||ctrl.signal.aborted)throw Error('أُلغيت العملية');
     const d=info.total||total,p=d?Math.min(99,100*info.seconds/d):null;progress(p);
-    status('جارٍ التفريغ '+(mode==='incremental'?'التدريجي':'المحلي')+'… '+formatDuration(info.seconds)+(d?' / '+formatDuration(d)+' ('+Math.floor(p)+'٪)':''));
+    status('جارٍ التفريغ '+(remote?'من الرابط':mode==='incremental'?'التدريجي':'المحلي')+'… '+formatDuration(info.seconds)+(d?' / '+formatDuration(d)+' ('+Math.floor(p)+'٪)':''));
    }
   });
   if(g!==generation)return;
@@ -470,8 +511,8 @@ $('transcribeBtn').onclick=async()=>{
   if(g!==generation)return;fileDone=true;finishFile();
  }catch(err){if(g===generation)fail(err)}
  finally{if(fileAbort===ctrl)fileAbort=null}
-};
-$('cancelBtn').onclick=()=>{closeMic();resetEngine('أُلغيت العملية');resetFlow();setBusy('idle');progress(null);save();status('أُلغيت العملية، وحُفظ النص الذي تم إدراجه في المحرر.');$('micHint').textContent='ضع المؤشر في المحرر ثم ابدأ الإملاء.'};
+}
+$('cancelBtn').onclick=()=>{if(busy==='checking'){fileAbort?.abort();fileAbort=null;clearLinkVerification();setBusy('idle');progress(null);status('أُلغي التحقق من الرابط.');return}closeMic();resetEngine('أُلغيت العملية');resetFlow();setBusy('idle');progress(null);save();status('أُلغيت العملية، وحُفظ النص الذي تم إدراجه في المحرر.');$('micHint').textContent='ضع المؤشر في المحرر ثم ابدأ الإملاء.'};
 $('prepareModel').onclick=async()=>{if(busy!=='idle')return;if(engineLoaded){toast('المحرك جاهز بالفعل');return}setBusy('loading');const g=generation;try{await ensureEngine();if(g===generation){setBusy('idle');toast('تم تجهيز المحرك والتحقق من الملفات')}}catch(err){if(g===generation)fail(err)}};
 load();setBusy('idle');
 if(policyBlocksMic()||!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)micPreflight();
