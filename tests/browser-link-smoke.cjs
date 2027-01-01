@@ -1,5 +1,6 @@
 /* Actual browser and WASM; synthetic media on a separate HTTP origin. */
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
+const {ready}=require('./browser-state.cjs');
 const {createRemoteServer}=require('./remote-fixture-server.cjs');
 const root=path.resolve(__dirname,'..');
 const types={'.html':'text/html; charset=utf-8','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.wasm':'application/wasm','.json':'application/json'};
@@ -14,10 +15,11 @@ const server=http.createServer((req,res)=>{
   await new Promise((resolve,reject)=>{server.on('error',reject);server.listen(0,'127.0.0.1',resolve)});
   remote=await createRemoteServer();
   browser=await chromium.launch({...(process.env.MIDAD_BROWSER_PATH?{executablePath:process.env.MIDAD_BROWSER_PATH}:{}),headless:true,args:['--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--disable-software-rasterizer','--disable-gpu-compositing','--use-gl=disabled','--no-zygote']});
-  const page=await browser.newPage({viewport:{width:390,height:844}});
+  const page=await browser.newPage({locale:'ar-SA',viewport:{width:390,height:844}});
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   await page.context().addCookies([{name:'midad_private_test',value:'cookie-not-for-media',url:remote.origin}]);
   await page.goto('http://127.0.0.1:'+server.address().port);
+  await ready(page);
   await page.locator('#linkTab').click();
   assert.equal(await page.locator('#linkPanel').isVisible(),true);
   assert.equal(await page.locator('#linkTranscribeBtn').isDisabled(),true);
