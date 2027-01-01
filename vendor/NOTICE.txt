@@ -21,3 +21,9 @@ Mediabunny 1.66.8 (MPL-2.0): see mediabunny/NOTICE.txt and included source archi
 
 Midad Arabic 1.5 acknowledges live PCM frames to bound the recognition backlog
 and stop microphone capture safely when the device cannot keep up.
+
+Self-hosted CodeMirror viewport editor and dependencies: MIT.
+Pinned versions, complete license texts and SHA-256: editor/NOTICE.txt,
+editor/versions.json and editor/SHA256SUMS.
+Upstream: https://codemirror.net/ ; https://github.com/codemirror
+Rebuild: npm ci && npm run build:editor (editor-core.js, scripts/build-editor.cjs).

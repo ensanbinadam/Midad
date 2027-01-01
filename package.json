@@ -1,6 +1,6 @@
 {
   "name": "midad-arabic",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Local Arabic dictation and transcription editor",
   "license": "GPL-3.0-only",
@@ -11,9 +11,15 @@
     "test": "node --test tests/*.test.cjs",
     "test:engine": "node tests/engine-smoke.cjs",
     "test:browser": "node tests/browser-video-smoke.cjs && node tests/browser-link-smoke.cjs && node tests/browser-reliability-smoke.cjs && node tests/browser-storage-smoke.cjs",
-    "test:long": "node tests/long-audio-smoke.cjs && node tests/engine-smoke.cjs --relaxed --long"
+    "test:long": "node tests/long-audio-smoke.cjs && node tests/engine-smoke.cjs --relaxed --long",
+    "build:editor": "node scripts/build-editor.cjs",
+    "test:editor": "node tests/browser-editor-smoke.cjs"
   },
   "devDependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.5",
+    "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.9",
     "playwright": "1.66.1"
   }
